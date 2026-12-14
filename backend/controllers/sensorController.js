@@ -50,7 +50,9 @@ async function createTransitionAlerts(record, previousRecord) {
  * Build MongoDB filter query from GET /api/data query parameters.
  */
 function buildSensorFilter(query) {
-  const filter = {};
+  const filter = {
+    $nor: [{ latitude: 0, longitude: 0 }],
+  };
 
   if (query.sos === 'true' || query.sos === 'false') {
     filter.sos = query.sos === 'true';
@@ -187,7 +189,11 @@ async function getSensorData(req, res, next) {
  */
 async function getLatestSensorData(req, res, next) {
   try {
-    const latest = await SensorData.findOne().sort({ createdAt: -1 }).lean();
+    const latest = await SensorData.findOne({
+      $nor: [{ latitude: 0, longitude: 0 }],
+    })
+      .sort({ createdAt: -1 })
+      .lean();
     res.json({
       success: true,
       data: latest || null,

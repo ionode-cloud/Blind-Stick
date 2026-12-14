@@ -200,9 +200,11 @@ export default function GpsMap({
     const polyline = polylineRef.current;
     if (!map || !markersLayer || !polyline) return;
 
-    const validRecords = records.filter(
-      (r) => Number.isFinite(Number(r.latitude)) && Number.isFinite(Number(r.longitude))
-    );
+    const validRecords = records.filter((r) => {
+      const lat = Number(r.latitude);
+      const lng = Number(r.longitude);
+      return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+    });
 
     const chronological = [...validRecords].sort(
       (a, b) => new Date(a.createdAt) - new Date(b.createdAt)

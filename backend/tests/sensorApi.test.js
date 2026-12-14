@@ -6,6 +6,7 @@ process.env.USE_MEMORY_DB = 'true';
 process.env.NODE_ENV = 'test';
 
 const { connectDB, disconnectDB } = require('../config/db');
+const SensorData = require('../models/SensorData');
 const { app } = require('../server');
 
 describe('Blind Stick Monitoring System API', () => {
@@ -44,6 +45,15 @@ describe('Blind Stick Monitoring System API', () => {
       longitude: 85.8245,
     });
     assert.equal(badSpo2.status, 400);
+
+    const zeroGps = await request(app).post('/api/data').send({
+      spo2: 98,
+      pulseRate: 78,
+      temperature: 36.8,
+      latitude: 0,
+      longitude: 0,
+    });
+    assert.equal(zeroGps.status, 400);
   });
 
   it('creates sensor record and fetches latest', async () => {
@@ -146,5 +156,26 @@ describe('Blind Stick Monitoring System API', () => {
 
     const getDeleted = await request(app).get(`/api/data/${createdRecordId}`);
     assert.equal(getDeleted.status, 404);
+  });
+
+  it('excludes legacy (0, 0) GPS records from list and latest endpoints', async () => {
+    const zeroDoc = await SensorData.create({
+      spo2: 98,
+      pulseRate: 75,
+      temperature: 36.7,
+      latitude: 0,
+      longitude: 0,
+    });
+
+    const listRes = await request(app).get('/api/data?all=true');
+    assert.equal(listRes.status, 200);
+    assert.equal(
+      listRes.body.data.some((r) => r._id === String(zeroDoc._id)),
+      false
+    );
+
+    const latestRes = await request(app).get('/api/data/latest');
+    assert.equal(latestRes.status, 200);
+    assert.notEqual(latestRes.body.data?._id, String(zeroDoc._id));
   });
 });

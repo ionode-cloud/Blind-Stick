@@ -14,26 +14,37 @@ const { notFound, errorHandler } = require('./middleware/errorMiddleware');
 const app = express();
 const server = http.createServer(app);
 
-const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
+// Trust reverse proxies (Nginx, Cloudflare, Traefik) in production
+app.set('trust proxy', 1);
+
+const normalizeOrigin = (origin) => String(origin || '').trim().replace(/\/+$/, '');
+
+const allowedOrigins = (
+  process.env.CLIENT_ORIGIN ||
+  'http://localhost:5173,https://blindstick-monitor.ionode.cloud'
+)
   .split(',')
-  .map((origin) => origin.trim())
+  .map(normalizeOrigin)
   .filter(Boolean);
 
 const corsOptions = {
   origin(origin, callback) {
     // Allow non-browser IoT clients (ESP32, curl) with no Origin header, or configured frontends
-    if (!origin || allowedOrigins.includes(origin)) {
+    if (!origin || allowedOrigins.includes(normalizeOrigin(origin))) {
       return callback(null, true);
     }
     return callback(new Error(`CORS policy blocked origin: ${origin}`));
   },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type'],
-  credentials: true,
 };
 
 const io = new Server(server, {
   cors: corsOptions,
+  transports: ['polling', 'websocket'],
+  allowEIO3: true,
+  pingTimeout: 20000,
+  pingInterval: 25000,
 });
 
 app.set('io', io);
@@ -45,7 +56,11 @@ io.on('connection', (socket) => {
   });
 });
 
-app.use(helmet());
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
 app.use(cors(corsOptions));
 app.use(express.json({ limit: '100kb' }));
 

@@ -8,6 +8,7 @@
     "dev": "nodemon server.js",
     "dev:memory": "cross-env USE_MEMORY_DB=true nodemon server.js",
     "start:memory": "cross-env USE_MEMORY_DB=true node server.js",
+    "cleanup:zero-gps": "node scripts/removeZeroGps.js",
     "test": "node --test tests/sensorApi.test.js"
   },
   "keywords": [

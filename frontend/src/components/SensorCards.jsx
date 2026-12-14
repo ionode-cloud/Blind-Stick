@@ -22,16 +22,11 @@ const TONE_BADGE = {
 };
 
 function AlertLocationBox({ latest }) {
-  if (
-    !latest ||
-    !Number.isFinite(Number(latest.latitude)) ||
-    !Number.isFinite(Number(latest.longitude))
-  ) {
+  const lat = Number(latest?.latitude);
+  const lng = Number(latest?.longitude);
+  if (!latest || !Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
     return null;
   }
-
-  const lat = Number(latest.latitude);
-  const lng = Number(latest.longitude);
 
   return (
     <div className="mt-3">

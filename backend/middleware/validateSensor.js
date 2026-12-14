@@ -81,6 +81,15 @@ function validateSensorPayload({ requireAll = true } = {}) {
       }
     }
 
+    if (
+      sanitized.latitude !== undefined &&
+      sanitized.longitude !== undefined &&
+      sanitized.latitude === 0 &&
+      sanitized.longitude === 0
+    ) {
+      errors.push('Invalid GPS coordinates: latitude 0 and longitude 0 indicates no GPS fix');
+    }
+
     if (!requireAll && Object.keys(sanitized).length === 0 && errors.length === 0) {
       errors.push('At least one valid sensor field must be provided for update');
     }

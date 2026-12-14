@@ -1,9 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || '';
+function resolveSocketUrl() {
+  const raw = import.meta.env.VITE_SOCKET_URL || import.meta.env.VITE_API_URL || '';
+  return String(raw)
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api$/, '');
+}
+
+const SOCKET_URL = resolveSocketUrl();
 
 export function useSocket({
+  onConnect,
   onNewSensor,
   onUpdatedSensor,
   onDeletedSensor,
@@ -13,6 +22,7 @@ export function useSocket({
 }) {
   const [connected, setConnected] = useState(false);
   const callbacksRef = useRef({
+    onConnect,
     onNewSensor,
     onUpdatedSensor,
     onDeletedSensor,
@@ -23,6 +33,7 @@ export function useSocket({
 
   useEffect(() => {
     callbacksRef.current = {
+      onConnect,
       onNewSensor,
       onUpdatedSensor,
       onDeletedSensor,
@@ -31,6 +42,7 @@ export function useSocket({
       onAlertDeleted,
     };
   }, [
+    onConnect,
     onNewSensor,
     onUpdatedSensor,
     onDeletedSensor,
@@ -40,13 +52,20 @@ export function useSocket({
   ]);
 
   useEffect(() => {
-    const socket = io(SOCKET_URL, {
-      transports: ['websocket', 'polling'],
+    const socket = io(SOCKET_URL || undefined, {
+      path: '/socket.io',
+      transports: ['polling', 'websocket'],
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1500,
     });
 
-    socket.on('connect', () => setConnected(true));
+    socket.on('connect', () => {
+      setConnected(true);
+      callbacksRef.current.onConnect?.();
+    });
+    socket.on('connection:status', (payload) => {
+      if (payload?.connected) setConnected(true);
+    });
     socket.on('disconnect', () => setConnected(false));
     socket.on('connect_error', () => setConnected(false));
 

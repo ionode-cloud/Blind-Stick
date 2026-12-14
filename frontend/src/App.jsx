@@ -19,6 +19,10 @@ const INITIAL_FILTERS = {
   limit: 10,
 };
 
+function isZeroGps(record) {
+  return Number(record?.latitude) === 0 && Number(record?.longitude) === 0;
+}
+
 export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -33,9 +37,16 @@ export default function App() {
   });
   const [historyLoading, setHistoryLoading] = useState(false);
   const [filters, setFilters] = useState(INITIAL_FILTERS);
+  const [apiReachable, setApiReachable] = useState(false);
 
   const [exporting, setExporting] = useState(false);
   const [toast, setToast] = useState(null);
+
+  const latestRef = useRef(latest);
+  latestRef.current = latest;
+
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
 
   const showToast = useCallback((message, tone = 'info') => {
     setToast({ message, tone, id: Date.now() });
@@ -47,8 +58,10 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const fetchHistory = useCallback(async (activeFilters) => {
-    setHistoryLoading(true);
+  const fetchHistory = useCallback(async (activeFilters, { silent = false } = {}) => {
+    if (!silent) {
+      setHistoryLoading(true);
+    }
     try {
       const params = {
         sort: activeFilters.sort,
@@ -64,14 +77,17 @@ export default function App() {
       const res = await sensorService.getSensors(params);
       setHistoryRecords(res.data || []);
       setPagination(res.pagination || { total: 0, page: 1, limit: 10, totalPages: 1 });
+      setApiReachable(true);
     } catch {
       // Handled gracefully in UI
     } finally {
-      setHistoryLoading(false);
+      if (!silent) {
+        setHistoryLoading(false);
+      }
     }
   }, []);
 
-  const fetchInitialData = useCallback(async () => {
+  const fetchAllDashboardData = useCallback(async ({ silentHistory = true } = {}) => {
     try {
       const [latestRes, allRes] = await Promise.all([
         sensorService.getLatest(),
@@ -79,48 +95,80 @@ export default function App() {
       ]);
       setLatest(latestRes.data || null);
       setMapRecords(allRes.data || []);
+      setApiReachable(true);
+      await fetchHistory(filtersRef.current, { silent: silentHistory });
     } catch {
-      // Backend might still be starting up
+      setApiReachable(false);
     }
-  }, []);
+  }, [fetchHistory]);
 
   useEffect(() => {
-    fetchInitialData();
-  }, [fetchInitialData]);
+    fetchAllDashboardData({ silentHistory: false });
+  }, [fetchAllDashboardData]);
 
   useEffect(() => {
     fetchHistory(filters);
   }, [filters, fetchHistory]);
 
-  const filtersRef = useRef(filters);
-  filtersRef.current = filters;
+  const applyIncomingRecord = useCallback(
+    (record) => {
+      if (!record || isZeroGps(record)) return;
 
-  const { connected } = useSocket({
-    onNewSensor: (record) => {
       setLatest(record);
       setMapRecords((prev) => {
         if (prev.some((item) => item._id === record._id)) return prev;
         return [record, ...prev];
       });
-      fetchHistory(filtersRef.current);
+
+      const active = filtersRef.current;
+      const isDefaultFirstPage =
+        active.page === 1 &&
+        active.sort === 'newest' &&
+        !active.search.trim() &&
+        !active.date &&
+        !active.sos &&
+        !active.fallDetected;
+
+      if (isDefaultFirstPage) {
+        setHistoryRecords((prev) => {
+          if (prev.some((item) => item._id === record._id)) return prev;
+          return [record, ...prev].slice(0, active.limit);
+        });
+        setPagination((prev) => ({
+          ...prev,
+          total: prev.total + 1,
+          totalPages: Math.max(1, Math.ceil((prev.total + 1) / active.limit)),
+        }));
+      }
+
+      fetchHistory(active, { silent: true });
+    },
+    [fetchHistory]
+  );
+
+  const { connected: socketConnected } = useSocket({
+    onConnect: () => {
+      fetchAllDashboardData({ silentHistory: true });
+    },
+    onNewSensor: (record) => {
+      applyIncomingRecord(record);
     },
     onUpdatedSensor: (record) => {
+      if (!record) return;
       setMapRecords((prev) => prev.map((item) => (item._id === record._id ? record : item)));
       setHistoryRecords((prev) => prev.map((item) => (item._id === record._id ? record : item)));
       setLatest((prev) => (prev && prev._id === record._id ? record : prev));
     },
     onDeletedSensor: ({ id }) => {
       setMapRecords((prev) => prev.filter((item) => item._id !== id));
-      fetchHistory(filtersRef.current);
-      setLatest((prev) => {
-        if (prev && prev._id === id) {
-          sensorService
-            .getLatest()
-            .then((res) => setLatest(res.data || null))
-            .catch(() => {});
-        }
-        return prev;
-      });
+      setHistoryRecords((prev) => prev.filter((item) => item._id !== id));
+      fetchHistory(filtersRef.current, { silent: true });
+      if (latestRef.current && latestRef.current._id === id) {
+        sensorService
+          .getLatest()
+          .then((res) => setLatest(res.data || null))
+          .catch(() => {});
+      }
     },
     onEmergencyAlert: (incomingAlerts) => {
       const list = Array.isArray(incomingAlerts) ? incomingAlerts : [incomingAlerts];
@@ -136,6 +184,31 @@ export default function App() {
     },
   });
 
+  // Fallback live sync every 2 seconds so UI updates without refresh even if WebSocket is unavailable
+  useEffect(() => {
+    const intervalMs = socketConnected ? 5000 : 2000;
+    const timer = setInterval(async () => {
+      try {
+        const res = await sensorService.getLatest();
+        setApiReachable(true);
+        const serverLatest = res.data || null;
+        const current = latestRef.current;
+
+        const changed =
+          (serverLatest?._id || null) !== (current?._id || null) ||
+          (serverLatest?.updatedAt || null) !== (current?.updatedAt || null);
+
+        if (changed) {
+          await fetchAllDashboardData({ silentHistory: true });
+        }
+      } catch {
+        setApiReachable(false);
+      }
+    }, intervalMs);
+
+    return () => clearInterval(timer);
+  }, [socketConnected, fetchAllDashboardData]);
+
   const handleFilterChange = useCallback((patch) => {
     setFilters((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -146,7 +219,13 @@ export default function App() {
 
   const handleUpdateRecord = useCallback(
     async (id, payload) => {
-      await sensorService.update(id, payload);
+      const res = await sensorService.update(id, payload);
+      const updated = res.data;
+      if (updated) {
+        setMapRecords((prev) => prev.map((item) => (item._id === updated._id ? updated : item)));
+        setHistoryRecords((prev) => prev.map((item) => (item._id === updated._id ? updated : item)));
+        setLatest((prev) => (prev && prev._id === updated._id ? updated : prev));
+      }
       showToast('Sensor record updated successfully.', 'success');
     },
     [showToast]
@@ -155,9 +234,16 @@ export default function App() {
   const handleDeleteRecord = useCallback(
     async (id) => {
       await sensorService.remove(id);
+      setMapRecords((prev) => prev.filter((item) => item._id !== id));
+      setHistoryRecords((prev) => prev.filter((item) => item._id !== id));
+      fetchHistory(filtersRef.current, { silent: true });
+      if (latestRef.current && latestRef.current._id === id) {
+        const latestRes = await sensorService.getLatest();
+        setLatest(latestRes.data || null);
+      }
       showToast('Sensor record and GPS marker removed.', 'success');
     },
-    [showToast]
+    [fetchHistory, showToast]
   );
 
   const handleDownloadExcel = useCallback(async () => {
@@ -178,19 +264,21 @@ export default function App() {
     }
   }, [showToast]);
 
+  const isStreamConnected = socketConnected || apiReachable;
+
   return (
     <BrowserRouter>
       <div className="flex min-h-screen overflow-x-hidden bg-slate-50 text-slate-900">
         <Sidebar
           mobileOpen={mobileMenuOpen}
           onClose={() => setMobileMenuOpen(false)}
-          connected={connected}
+          connected={isStreamConnected}
         />
 
         <div className="flex min-w-0 flex-1 flex-col lg:pl-64">
           <TopBar
             onMenuOpen={() => setMobileMenuOpen(true)}
-            connected={connected}
+            connected={isStreamConnected}
             lastUpdated={latest?.createdAt}
             onDownloadExcel={handleDownloadExcel}
             exporting={exporting}
